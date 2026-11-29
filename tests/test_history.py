@@ -176,3 +176,18 @@ class HistoryTests(unittest.TestCase):
             self.database.insert_many([arrival(10, NOW), arrival(20, NOW)])
         self.assertEqual(self.database.count_records(), 0)
         self.assertEqual(get_slots()["slots"], [])
+
+    def test_failed_migration_open_closes_the_connection(self):
+        connection = sqlite3.connect(self.path)
+        self.addCleanup(connection.close)
+        with (
+            patch("app.database.sqlite3.connect", return_value=connection),
+            patch.object(
+                ShredDatabase, "_create_slot_observations",
+                side_effect=sqlite3.OperationalError("database is locked"),
+            ),
+        ):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                ShredDatabase(self.path)
+        with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+            connection.execute("SELECT 1")

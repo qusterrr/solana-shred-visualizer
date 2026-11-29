@@ -47,6 +47,14 @@ if it differs from the shared setting. Both processes log their resolved
 database path at startup. Relative overrides resolve against each process's
 working directory.
 
+Before a production run or soak, verify the SQLite library used by the
+deployment Python with `python -c 'import sqlite3; print(sqlite3.sqlite_version)'`.
+Use a runtime containing the [SQLite WAL-reset fix](https://sqlite.org/wal.html#the_wal_reset_bug).
+SQLite documents upstream 3.51.3 and later, and backports 3.50.7 and 3.44.6.
+For a distribution build with another version string, verify the vendor
+backport for the library actually loaded by Python. Use a local filesystem
+for the shared WAL database.
+
 ## Live slot and health
 
 The live view selects the highest slot with a committed data or coding

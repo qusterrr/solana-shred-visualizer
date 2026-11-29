@@ -57,18 +57,15 @@ class ShredDatabase:
             timeout=timeout,
         )
 
-        self.connection.row_factory = sqlite3.Row
-
-        self.connection.execute(
-            "PRAGMA journal_mode=WAL"
-        )
-
-        self.connection.execute(
-            "PRAGMA synchronous=NORMAL"
-        )
-
-        self._create_schema()
-        self._create_slot_observations()
+        try:
+            self.connection.row_factory = sqlite3.Row
+            self.connection.execute("PRAGMA journal_mode=WAL")
+            self.connection.execute("PRAGMA synchronous=NORMAL")
+            self._create_schema()
+            self._create_slot_observations()
+        except BaseException:
+            self.connection.close()
+            raise
 
     def _create_schema(self) -> None:
         self.connection.executescript(
