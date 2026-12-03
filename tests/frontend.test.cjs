@@ -89,7 +89,7 @@ function lookupSlot(browser, slot) {
 
 test("toolbar has no slot dropdown, Follow selector, or Live current mode", () => {
     assert.doesNotMatch(html, /<select\b|\bFOLLOW\b|Live current/i);
-    assert.match(html, /<button id="previous-button"[^>]*>Previous<\/button>/);
+    assert.match(html, /<button id="previous-button"[^>]*>Previous live slot<\/button>/);
     assert.match(html, /id="go-slot-input"\s+type="text"/);
 });
 
