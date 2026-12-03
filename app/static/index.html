@@ -46,45 +46,7 @@
 
     <section class="toolbar">
 
-        <div class="control">
-
-            <label for="slot-select">
-                SLOT
-            </label>
-
-            <select id="slot-select">
-            </select>
-
-        </div>
-
-
-        <div class="control">
-
-            <label for="auto-mode">
-                FOLLOW
-            </label>
-
-            <select id="auto-mode">
-
-                <option
-                    value="live"
-                    selected
-                >
-                    Live current
-                </option>
-
-                <option value="previous">
-                    Previous slot
-                </option>
-
-                <option value="off">
-                    Off
-                </option>
-
-            </select>
-
-        </div>
-
+        <button id="previous-button" type="button">Previous</button>
 
         <div class="control">
 
@@ -174,8 +136,8 @@
 
                 <input
                     id="go-slot-input"
-                    type="number"
-                    min="0"
+                    type="text"
+                    inputmode="numeric"
                     placeholder="Slot number"
                 >
 
@@ -244,7 +206,7 @@
             Coding shred
         </span>
 
-        <span>
+        <span id="decode-legend" hidden>
             ◇ FEC decodable
         </span>
 

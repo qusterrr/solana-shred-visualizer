@@ -136,7 +136,6 @@ body {
 }
 
 
-select,
 button,
 input {
     height: 34px;
@@ -154,18 +153,8 @@ input {
 }
 
 
-select {
-    padding: 0 30px 0 10px;
-}
-
-
 input {
     padding: 0 10px;
-}
-
-
-#slot-select {
-    min-width: 180px;
 }
 
 
@@ -326,6 +315,10 @@ button:hover {
     gap: 7px;
 }
 
+
+.legend span[hidden] {
+    display: none;
+}
 
 .data-dot,
 .code-dot {

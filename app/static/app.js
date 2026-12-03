@@ -1,12 +1,5 @@
-const slotSelect =
-    document.getElementById(
-        "slot-select"
-    );
-
-const autoModeSelect =
-    document.getElementById(
-        "auto-mode"
-    );
+const previousButton = document.getElementById("previous-button");
+const decodeLegend = document.getElementById("decode-legend");
 
 const refreshButton =
     document.getElementById(
@@ -92,10 +85,8 @@ let currentView = "cdf";
 let currentData = null;
 
 let historyPage = { slots: [], oldest_slot: null, newest_slot: null };
-let outsidePageKey = null;
 
 let requestGeneration = 0;
-let refreshingGeneration = null;
 let healthInProgress = false;
 let currentHealth = null;
 
@@ -189,10 +180,11 @@ function setView(view) {
 
 
 function updateViewHelp() {
+    decodeLegend.hidden = currentView !== "timeline";
     if (currentView === "cdf") {
         viewHelp.textContent =
             "CDF shows how the number of unique received shreds grows over time for each FEC set. " +
-            "A diamond marks the point where 32 unique shreds have been received and the FEC set becomes decodable.";
+            "A FEC set becomes decodable when its cumulative count reaches the horizontal threshold of 32 unique shreds.";
 
         return;
     }
@@ -218,27 +210,8 @@ function formatObservedTime(arrivalUs) {
 }
 
 
-function updateSlotOptions(pageChanged = false) {
-    const slots = historyPage.slots;
-    const outsidePage = currentData !== null && !slots.some(item => item.slot === currentData.slot);
-    const key = outsidePage ? `${currentData.slot}:${currentData.first_arrival_us}` : null;
-    if (pageChanged || key !== outsidePageKey) {
-        outsidePageKey = key;
-        slotSelect.innerHTML = "";
-        for (const item of outsidePage ? [currentData, ...slots] : slots) {
-            const option = document.createElement("option");
-            option.value = String(item.slot);
-            option.textContent = `Slot ${item.slot} | ${formatObservedTime(item.first_arrival_us)}`;
-            slotSelect.appendChild(option);
-        }
-    }
-    slotSelect.value = currentData === null ? "" : String(currentData.slot);
-}
-
-
 function showHistoryPage(page) {
     historyPage = page;
-    updateSlotOptions(true);
     if (page.slots.length === 0) {
         historyPageStatus.textContent = "No retained slots in history.";
         return;
@@ -441,57 +414,6 @@ function createCdf(data) {
                     ],
                 }
             );
-
-            if (
-                stats.decode_time_ms
-                !== null
-            ) {
-                traces.push(
-                    {
-                        type: "scatter",
-
-                        mode: "markers",
-
-                        name:
-                            `FEC ${fec} decodable`,
-
-                        showlegend: false,
-
-                        x: [
-                            stats.decode_time_ms
-                        ],
-
-                        y: [
-                            threshold
-                        ],
-
-                        customdata: [
-                            [fec]
-                        ],
-
-                        marker: {
-                            size: 10,
-
-                            symbol:
-                                "diamond-open",
-
-                            color: color,
-
-                            line: {
-                                width: 2,
-                                color: color,
-                            },
-                        },
-
-                        hovertemplate:
-                            "<b>FEC decodable</b>" +
-                            "<br>FEC set index: %{customdata[0]}" +
-                            "<br>Time: %{x:.2f} ms" +
-                            `<br>Unique shreds: ${threshold}` +
-                            "<extra></extra>",
-                    }
-                );
-            }
         }
     );
 
@@ -1252,7 +1174,6 @@ function showSlot(data) {
     selectedSlot = data.slot;
     currentData = data.slot === null ? null : data;
     renderHealth();
-    updateSlotOptions();
     if (currentData === null) {
         slotTitle.textContent = "Slot \u2013";
         slotSummary.textContent = "No data";
@@ -1307,32 +1228,14 @@ async function selectSlot(slot, generation) {
 }
 
 
-async function refresh(generation = requestGeneration) {
-    if (generation !== requestGeneration || refreshingGeneration === generation) return;
-
-    const mode = autoModeSelect.value;
-    refreshingGeneration = generation;
+async function refresh() {
+    const generation = ++requestGeneration;
+    if (selectedSlot !== null) {
+        await selectSlot(selectedSlot, generation);
+        return;
+    }
 
     try {
-        if (mode !== "off") {
-            const data = await fetchJson(mode === "live" ? "/api/live" : "/api/previous");
-            if (generation !== requestGeneration) return;
-            showSlot(data);
-            navigationStatus.textContent = data.slot === null
-                ? (mode === "live" ? "No eligible live slot." : "No previous observed slot.")
-                : "";
-            if (data.slot !== null && !historyPage.slots.length) {
-                const page = await fetchPage();
-                if (generation === requestGeneration) showHistoryPage(page);
-            }
-            return;
-        }
-
-        if (selectedSlot !== null) {
-            await selectSlot(selectedSlot, generation);
-            return;
-        }
-
         const page = await fetchPage();
         if (generation !== requestGeneration) return;
         showHistoryPage(page);
@@ -1343,21 +1246,29 @@ async function refresh(generation = requestGeneration) {
         }
     } catch (error) {
         if (generation === requestGeneration) showRequestError(error);
-    } finally {
-        if (refreshingGeneration === generation) refreshingGeneration = null;
     }
 }
 
 
-function beginHistoryRequest() {
-    autoModeSelect.value = "off";
-    updateSlotOptions();
-    return ++requestGeneration;
+async function goToPrevious() {
+    const generation = ++requestGeneration;
+    try {
+        const data = await fetchJson("/api/previous");
+        if (generation !== requestGeneration) return;
+        if (data.slot === null) {
+            navigationStatus.textContent = "No previous observed slot.";
+            return;
+        }
+        showSlot(data);
+        navigationStatus.textContent = "";
+    } catch (error) {
+        if (generation === requestGeneration) showRequestError(error);
+    }
 }
 
 
 function goToSlot() {
-    const generation = beginHistoryRequest();
+    const generation = ++requestGeneration;
     const input = goSlotInput.value.trim();
     const slot = Number(input);
     if (!/^\d+$/.test(input) || !Number.isSafeInteger(slot)) {
@@ -1369,7 +1280,7 @@ function goToSlot() {
 
 
 async function goToObservedTime() {
-    const generation = beginHistoryRequest();
+    const generation = ++requestGeneration;
     const timestamp = new Date(`${observedTimeInput.value}Z`);
     if (!observedTimeInput.value || !Number.isFinite(timestamp.getTime())) {
         navigationStatus.textContent = "Enter a valid observed date and time in UTC.";
@@ -1414,15 +1325,8 @@ async function goToObservedTime() {
 }
 
 
-slotSelect.addEventListener("change", () => {
-    const target = slotSelect.value;
-    if (!target) return;
-    return selectSlot(Number(target), beginHistoryRequest());
-});
-
-
-autoModeSelect.addEventListener("change", () => refresh(++requestGeneration));
-refreshButton.addEventListener("click", () => refresh(++requestGeneration));
+previousButton.addEventListener("click", goToPrevious);
+refreshButton.addEventListener("click", refresh);
 
 
 cdfButton.addEventListener(
@@ -1456,7 +1360,7 @@ densityButton.addEventListener(
 
 
 async function navigateHistory(direction) {
-    const generation = beginHistoryRequest();
+    const generation = ++requestGeneration;
     const boundary = direction === "older" ? historyPage.oldest_slot : historyPage.newest_slot;
     const cursor = direction === "older" ? "before" : "after";
 
@@ -1505,30 +1409,7 @@ observedTimeInput.addEventListener("keydown", event => {
 });
 
 
-setInterval(
-    async () => {
-        if (
-            autoModeSelect.value
-            !== "off"
-        ) {
-            await refresh();
-        }
-    },
-
-    POLL_INTERVAL_MS
-);
-
-
 updateViewHelp();
 refreshHealth();
 setInterval(refreshHealth, POLL_INTERVAL_MS);
-
-const initialGeneration = requestGeneration;
-fetchPage()
-    .then(page => {
-        if (initialGeneration === requestGeneration) showHistoryPage(page);
-    })
-    .catch(error => {
-        if (initialGeneration === requestGeneration) showRequestError(error);
-    })
-    .then(() => refresh(initialGeneration));
+refresh();

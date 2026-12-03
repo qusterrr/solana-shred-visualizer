@@ -4,11 +4,13 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
+const html = readFileSync(join(__dirname, "../app/static/index.html"), "utf8");
 const source = readFileSync(join(__dirname, "../app/static/app.js"), "utf8");
 
 function startBrowser() {
     const requests = [];
     const plots = [];
+    const layouts = [];
     const elements = new Map();
     const timers = [];
     const page = (rows, { hasOlder = false, hasNewer = false } = {}) => ({
@@ -22,7 +24,7 @@ function startBrowser() {
         console: { error() {} },
         setInterval(callback) { timers.push(callback); },
         Plotly: {
-            react(_chart, traces) { plots.push(traces); },
+            react(_chart, traces, layout) { plots.push(traces); layouts.push(layout); },
             purge() { plots.push([]); },
         },
         fetch(url) {
@@ -39,18 +41,13 @@ function startBrowser() {
             getElementById(id) {
                 if (!elements.has(id)) {
                     elements.set(id, {
-                        value: id === "auto-mode" ? "live" : "",
-                        options: [],
-                        set innerHTML(value) { this.options = []; },
-                        appendChild(option) { this.options.push(option); },
-                        prepend(option) { this.options.unshift(option); },
+                        value: "",
                         classList: { toggle() {} },
                         addEventListener(event, handler) { this[event] = handler; },
                     });
                 }
                 return elements.get(id);
             },
-            createElement() { return {}; },
         },
     });
     vm.runInContext(source, context);
@@ -58,6 +55,8 @@ function startBrowser() {
     return {
         elements,
         plots,
+        layouts,
+        requests,
         timers,
         page,
         state(expression) { return vm.runInContext(expression, context); },
@@ -83,19 +82,27 @@ function slotData(slot) {
     };
 }
 
-test("late live response cannot replace a manual historical slot", async () => {
+function lookupSlot(browser, slot) {
+    browser.elements.get("go-slot-input").value = String(slot);
+    return browser.elements.get("go-slot-button").click();
+}
+
+test("toolbar has no slot dropdown, Follow selector, or Live current mode", () => {
+    assert.doesNotMatch(html, /<select\b|\bFOLLOW\b|Live current/i);
+    assert.match(html, /<button id="previous-button"[^>]*>Previous<\/button>/);
+    assert.match(html, /id="go-slot-input"\s+type="text"/);
+});
+
+test("late startup slot response cannot replace a manual historical slot", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30, 20]));
-    const select = browser.elements.get("slot-select");
-    select.value = "20";
-    const selection = select.change();
+    const selection = lookupSlot(browser, 20);
     await browser.reply("/api/slots/20", slotData(20));
     await selection;
-    await browser.reply("/api/live", slotData(30));
+    await browser.reply("/api/slots/30", slotData(30));
 
     assert.equal(browser.state("selectedSlot"), 20);
     assert.equal(browser.state("currentData.slot"), 20);
-    assert.equal(select.value, "20");
     assert.equal(browser.plots.length, 1);
 });
 
@@ -112,9 +119,7 @@ test("newer history action owns the page and its slot response", async () => {
     await oldPage;
     assert.equal(browser.state("historyPage.newest_slot"), 30);
 
-    const select = browser.elements.get("slot-select");
-    select.value = "20";
-    const selection = select.change();
+    const selection = lookupSlot(browser, 20);
     await browser.reply("/api/slots/20", slotData(20));
     await browser.reply("/api/slots/40", slotData(40));
     await Promise.all([newPage, selection]);
@@ -139,37 +144,42 @@ test("CDF and Timeline render the API analysis and Timeline retains duplicate ev
             decode_time_ms: 7,
         }],
     };
-    await browser.reply("/api/live", data);
+    await browser.reply("/api/slots/30", data);
     assert.equal(browser.plots[0][0].x.join(","), "7,220");
     assert.equal(browser.plots[0][0].y.join(","), "32,32");
     assert.deepEqual([...browser.plots[0][0].customdata[0]], [64, 5, "data"]);
-    assert.equal(browser.plots[0][1].x.join(","), "7");
+    assert.equal(browser.plots[0].length, 1);
+    assert.ok(browser.layouts[0].shapes.some(shape => shape.y0 === 32 && shape.y1 === 32));
+    assert.ok(browser.layouts[0].annotations.some(item => item.text === "decode threshold (32)"));
+    assert.doesNotMatch(browser.elements.get("view-help").textContent, /diamond/i);
+    assert.equal(browser.elements.get("decode-legend").hidden, true);
 
     browser.elements.get("timeline-button").click();
     const timeline = browser.plots[1];
+    assert.equal(timeline[2].marker.symbol, "diamond-open");
+    assert.equal(browser.elements.get("decode-legend").hidden, false);
     assert.equal(timeline[0].x.join(","), "1,2");
     assert.equal(timeline[2].x.join(","), "7");
     assert.equal(timeline[2].y.join(","), "64");
 });
 
-test("an empty live store displays NO DATA", async () => {
+test("an empty history displays NO DATA without a chart", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([]));
-    await browser.reply("/api/live", { slot: null });
     await browser.reply("/api/health", { state: "no_data" });
     assert.equal(browser.elements.get("connection-status").textContent, "NO DATA");
     assert.equal(browser.state("currentData"), null);
+    assert.match(browser.elements.get("navigation-status").textContent, /No retained slots/);
     assert.equal(browser.plots.length, 0);
 });
 
-test("the first live data after an empty startup initializes history", async () => {
+test("Refresh discovers the first retained slot after an empty startup", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([]));
-    await browser.reply("/api/live", { slot: null });
-    const tick = browser.timers.find(callback => callback.name !== "refreshHealth")();
-    await browser.reply("/api/live", slotData(20));
+    const refresh = browser.elements.get("refresh-button").click();
     await browser.reply("/api/slots?limit=100", browser.page([20]));
-    await tick;
+    await browser.reply("/api/slots/20", slotData(20));
+    await refresh;
     assert.equal(browser.state("historyPage.newest_slot"), 20);
     assert.equal(browser.state("selectedSlot"), 20);
 });
@@ -177,28 +187,36 @@ test("the first live data after an empty startup initializes history", async () 
 test("health polling continues in history and labels the actual live slot", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30, 20]));
-    await browser.reply("/api/live", slotData(30));
+    await browser.reply("/api/slots/30", slotData(30));
     await browser.reply("/api/health", { state: "live", latest_slot: 30 });
     assert.equal(browser.elements.get("connection-status").textContent, "LIVE");
 
-    const select = browser.elements.get("slot-select");
-    select.value = "20";
-    const selection = select.change();
+    const selection = lookupSlot(browser, 20);
     await browser.reply("/api/slots/20", slotData(20));
     await selection;
     assert.equal(browser.elements.get("connection-status").textContent, "LIVE · Slot 30");
 
-    const poll = browser.timers.find(callback => callback.name === "refreshHealth")();
-    await browser.reply("/api/health", { state: "lagging", latest_slot: 30 });
-    await poll;
-    assert.equal(browser.elements.get("connection-status").textContent, "INGEST LAG");
-    assert.equal(browser.state("selectedSlot"), 20);
+    assert.equal(browser.timers.length, 1);
+    for (const [health, label] of [
+        [{ state: "live", latest_slot: 40 }, "LIVE \u00b7 Slot 40"],
+        [{ state: "lagging" }, "INGEST LAG"],
+        [{ state: "stale", last_arrival_age_ms: 5000 }, "STALE \u00b7 5.0s"],
+        [{ state: "no_data" }, "NO DATA"],
+    ]) {
+        const poll = browser.timers[0]();
+        assert.deepEqual(browser.requests.map(request => request.url), ["/api/health"]);
+        await browser.reply("/api/health", health);
+        await poll;
+        assert.equal(browser.elements.get("connection-status").textContent, label);
+        assert.equal(browser.state("selectedSlot"), 20);
+        assert.equal(browser.plots.length, 2);
+    }
 });
 
-test("direct lookup and live updates keep navigation anchored to the history page", async () => {
+test("direct lookup keeps Older and Newer anchored to the history page", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30, 20], { hasOlder: true }));
-    await browser.reply("/api/live", slotData(50));
+    await browser.reply("/api/slots/30", slotData(30));
     const input = browser.elements.get("go-slot-input");
     input.value = "7";
     const lookup = browser.elements.get("go-slot-button").click();
@@ -217,10 +235,10 @@ test("direct lookup and live updates keep navigation anchored to the history pag
     assert.equal(browser.state("historyPage.newest_slot"), 30);
 });
 
-test("invalid and missing slot inputs get inline feedback without fake options", async () => {
+test("invalid and missing slot inputs get inline feedback and preserve the chart", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30]));
-    await browser.reply("/api/live", slotData(30));
+    await browser.reply("/api/slots/30", slotData(30));
     const input = browser.elements.get("go-slot-input");
     const button = browser.elements.get("go-slot-button");
     const status = browser.elements.get("navigation-status");
@@ -231,22 +249,17 @@ test("invalid and missing slot inputs get inline feedback without fake options",
     }
     input.value = "20";
     const lookup = button.click();
-    const select = browser.elements.get("slot-select");
-    assert.deepEqual(select.options.map(option => option.value), ["30"]);
     await browser.reply("/api/slots/20", {}, 404);
     await lookup;
     assert.match(status.textContent, /Slot 20 was not found/);
-    assert.deepEqual(select.options.map(option => option.value), ["30"]);
     assert.equal(browser.state("selectedSlot"), 30);
 });
 
 test("an expired selected slot is cleared and the page is revalidated", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30, 20]));
-    await browser.reply("/api/live", slotData(30));
-    const select = browser.elements.get("slot-select");
-    select.value = "20";
-    const lookup = select.change();
+    await browser.reply("/api/slots/30", slotData(30));
+    const lookup = lookupSlot(browser, 20);
     await browser.reply("/api/slots/20", slotData(20));
     await lookup;
 
@@ -256,13 +269,12 @@ test("an expired selected slot is cleared and the page is revalidated", async ()
     await refresh;
     assert.equal(browser.state("currentData"), null);
     assert.match(browser.elements.get("navigation-status").textContent, /no longer retained/);
-    assert.deepEqual(select.options.map(option => option.value), ["30"]);
 });
 
 test("an empty directional page gives boundary feedback and recovers after pruning", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30]));
-    await browser.reply("/api/live", slotData(30));
+    await browser.reply("/api/slots/30", slotData(30));
 
     const newer = browser.elements.get("newer-button").click();
     await browser.reply("/api/slots?limit=100&after=30", browser.page([]));
@@ -285,7 +297,7 @@ test("an empty directional page gives boundary feedback and recovers after pruni
 test("time picker sends UTC, shows the nearest observation and explains range boundaries", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30]));
-    await browser.reply("/api/live", slotData(30));
+    await browser.reply("/api/slots/30", slotData(30));
     browser.elements.get("observed-time-input").value = "1970-01-01T00:00:05";
     const button = browser.elements.get("go-time-button");
     const url = "/api/slots/nearest?observed_at=1970-01-01T00%3A00%3A05.000Z";
@@ -307,11 +319,9 @@ test("time picker sends UTC, shows the nearest observation and explains range bo
 test("history remains usable when stale and API failures appear inline", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30, 20]));
-    await browser.reply("/api/live", { slot: null });
+    await browser.reply("/api/slots/30", slotData(30));
     await browser.reply("/api/health", { state: "stale", last_arrival_age_ms: 5000 });
-    const select = browser.elements.get("slot-select");
-    select.value = "20";
-    const historical = select.change();
+    const historical = lookupSlot(browser, 20);
     await browser.reply("/api/slots/20", slotData(20));
     await historical;
     assert.match(browser.elements.get("connection-status").textContent, /^STALE/);
@@ -331,14 +341,18 @@ test("history remains usable when stale and API failures appear inline", async (
 test("Previous uses the current API result independently of the history page", async () => {
     const browser = startBrowser();
     await browser.reply("/api/slots?limit=100", browser.page([30, 20]));
-    await browser.reply("/api/live", slotData(40));
-    const mode = browser.elements.get("auto-mode");
-    mode.value = "previous";
-    const previous = mode.change();
+    await browser.reply("/api/slots/30", slotData(30));
+    const button = browser.elements.get("previous-button");
+    const previous = button.click();
     await browser.reply("/api/previous", slotData(35));
     await previous;
     assert.equal(browser.state("selectedSlot"), 35);
     assert.equal(browser.state("historyPage.newest_slot"), 30);
+    const unavailable = button.click();
+    await browser.reply("/api/previous", { slot: null });
+    await unavailable;
+    assert.equal(browser.state("selectedSlot"), 35);
+    assert.match(browser.elements.get("navigation-status").textContent, /No previous observed slot/);
 });
 
 test("one-point CDF stays visible without a decode marker and extreme Density stays bounded", async () => {
@@ -346,7 +360,7 @@ test("one-point CDF stays visible without a decode marker and extreme Density st
     await browser.reply("/api/slots?limit=100", browser.page([30]));
     const event = { fec_set_index: 64, shred_type: "data", shred_index: 5, arrival_ms: 0 };
     const late = 100_000_000_000;
-    await browser.reply("/api/live", {
+    await browser.reply("/api/slots/30", {
         ...slotData(30),
         observed_span_ms: late,
         events: [event, { ...event, arrival_ms: late }],
